@@ -1,0 +1,64 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+cd /d "%~dp0"
+
+REM --- Start Streamlit dashboard in a new window ---
+start "Domain Dashboard" /min cmd /c py -m streamlit run app.py --server.port 8600
+
+REM Optional: open the dashboard in your browser after a short delay
+timeout /t 2 /nobreak >nul
+start "" "http://localhost:8600"
+
+REM --- Validate input file for checker ---
+set "INPUT=domains.xlsx"
+if not exist "%INPUT%" (
+  echo ERROR: "%INPUT%" not found in this folder:
+  echo %cd%
+  echo.
+  echo Put your domains.xlsx in this same folder and try again.
+  pause
+  exit /b 1
+)
+
+REM --- Daily 1PM loop checker (runs forever) ---
+:LOOP
+REM Get locale-safe current datetime via WMIC (YYYYMMDDhhmmss...)
+for /f "skip=1 tokens=1 delims=" %%A in ('wmic os get LocalDateTime ^| findstr /r "[0-9]"') do set "LDT=%%A"
+
+set "YYYY=!LDT:~0,4!"
+set "MM=!LDT:~4,2!"
+set "DD=!LDT:~6,2!"
+set "TODAY=!YYYY!!MM!!DD!"
+set "NOW_HH=!LDT:~8,2!"
+set "NOW_MI=!LDT:~10,2!"
+set "NOW_SS=!LDT:~12,2!"
+
+REM Decide whether next run is today 13:00 or tomorrow 13:00
+set "RUNDATE=!TODAY!"
+if !NOW_HH!!NOW_MI! GEQ 1300 (
+  for /f %%D in ('powershell -NoProfile -Command "(Get-Date).AddDays(1).ToString('yyyyMMdd')"') do set "RUNDATE=%%D"
+)
+
+echo.
+echo Current time: !YYYY!-!MM!-!DD! !NOW_HH!:!NOW_MI!:!NOW_SS!
+echo Next run at:  !RUNDATE:~0,4!-!RUNDATE:~4,2!-!RUNDATE:~6,2! 13:00:00
+echo Waiting...
+
+REM Sleep until the target time
+powershell -NoProfile -Command ^
+  "$target = [datetime]::ParseExact('%RUNDATE%130000','yyyyMMddHHmmss',$null); " ^
+  "if($target -lt (Get-Date)){$target=$target.AddDays(1)}; " ^
+  "Start-Sleep -Seconds ([int]($target - (Get-Date)).TotalSeconds)"
+
+echo.
+echo Running domain checker now... (%date% %time%)
+
+where py >nul 2>nul
+if %errorlevel%==0 (
+  py domain_checker.py "%INPUT%"
+) else (
+  python domain_checker.py "%INPUT%"
+)
+
+echo Run complete. Waiting for next day...
+goto LOOP
